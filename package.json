@@ -7,7 +7,7 @@
 		"build": "pnpm -r build",
 		"check": "biome check .",
 		"format": "biome format --write .",
-		"test": "vitest run"
+		"test": "pnpm -F @kaiwa/shared build && vitest run"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^1.9.0",
@@ -16,6 +16,6 @@
 	},
 	"packageManager": "pnpm@9.15.0",
 	"engines": {
-		"node": ">=22"
+		"node": ">=22.19.0"
 	}
 }

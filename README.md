@@ -26,9 +26,14 @@ Route HTTP requests through real residential and mobile IPs via a peer-to-peer n
 
 ## Quick Start
 
+Use Node.js 22.19.0 or later and pnpm 9.15.0. The relay uses Wrangler, which requires this Node.js version.
+
 ```bash
-# Install dependencies
-pnpm install
+# Install the locked workspace dependencies
+pnpm install --frozen-lockfile
+
+# Compile the shared package and run all four test suites
+pnpm test
 
 # Start relay server (local dev)
 pnpm dev:relay
