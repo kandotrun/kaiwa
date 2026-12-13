@@ -4,7 +4,8 @@ import { z } from "zod";
 export const NodeStatusSchema = z.enum(["online", "offline", "busy"]);
 export const IpTypeSchema = z.enum(["residential", "mobile", "datacenter", "unknown"]);
 
-export const RequestIdSchema = z.string().uuid();
+// Preserve the 8-4-4-4-12 hexadecimal format accepted by existing clients.
+export const RequestIdSchema = z.guid();
 export const NodeIdSchema = z.string().min(1).max(128);
 export const ApiKeySchema = z.string().min(1).max(256);
 
@@ -27,7 +28,7 @@ export type NodeAuth = z.infer<typeof NodeAuthSchema>;
 // ─── Proxy Node ────────────────────────────────────
 export const ProxyNodeSchema = z.object({
 	id: NodeIdSchema,
-	ip: z.string().ip().optional(),
+	ip: z.union([z.ipv4(), z.ipv6()]).optional(),
 	ipType: IpTypeSchema.optional(),
 	country: z.string().length(2).optional(),
 	city: z.string().max(128).optional(),
@@ -52,7 +53,7 @@ export const ProxyRequestSchema = z.object({
 	requestId: RequestIdSchema,
 	method: HttpMethodSchema,
 	url: z.string().url(),
-	headers: z.record(z.string()),
+	headers: z.record(z.string(), z.string()),
 	body: z.string().optional(),
 });
 export type ProxyRequest = z.infer<typeof ProxyRequestSchema>;
@@ -60,7 +61,7 @@ export type ProxyRequest = z.infer<typeof ProxyRequestSchema>;
 export const ProxyResponseSchema = z.object({
 	requestId: RequestIdSchema,
 	statusCode: z.number().int().min(100).max(599),
-	headers: z.record(z.string()),
+	headers: z.record(z.string(), z.string()),
 	body: z.string().optional(),
 });
 export type ProxyResponse = z.infer<typeof ProxyResponseSchema>;

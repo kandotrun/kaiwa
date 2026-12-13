@@ -27,6 +27,11 @@ describe("schemas", () => {
 			expect(RequestIdSchema.safeParse("550e8400-e29b-41d4-a716-446655440000").success).toBe(true);
 		});
 
+		it("retains the existing hexadecimal request ID format", () => {
+			const id = "12345678-1234-1234-1234-123456789abc";
+			expect(RequestIdSchema.parse(id)).toBe(id);
+		});
+
 		it("rejects non-UUID strings", () => {
 			expect(RequestIdSchema.safeParse("not-a-uuid").success).toBe(false);
 		});
@@ -143,6 +148,16 @@ describe("schemas", () => {
 			expect(result.success).toBe(true);
 		});
 
+		it("validates both IP families and rejects malformed addresses", () => {
+			const node = { id: "node-1", status: "online", lastSeen: 1 };
+			for (const ip of ["192.0.2.5", "2001:db8::1"]) {
+				expect(ProxyNodeSchema.parse({ ...node, ip }).ip).toBe(ip);
+			}
+			for (const ip of ["192.0.2.300", "not-an-address"]) {
+				expect(ProxyNodeSchema.safeParse({ ...node, ip }).success).toBe(false);
+			}
+		});
+
 		it("accepts node with all optional fields", () => {
 			const result = ProxyNodeSchema.safeParse({
 				id: "node-1",
@@ -156,6 +171,16 @@ describe("schemas", () => {
 			});
 			expect(result.success).toBe(true);
 		});
+	});
+
+	it("requires string header values on both requests and responses", () => {
+		const requestId = "550e8400-e29b-41d4-a716-446655440000";
+		const headers = { "Content-Length": 15 };
+		const request = { requestId, method: "GET", url: "https://example.com", headers };
+		expect(ProxyRequestSchema.safeParse(request).success).toBe(false);
+		expect(ProxyResponseSchema.safeParse({ requestId, statusCode: 200, headers }).success).toBe(
+			false,
+		);
 	});
 
 	describe("ProxyRequestSchema", () => {
