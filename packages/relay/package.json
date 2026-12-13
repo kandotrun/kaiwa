@@ -10,11 +10,11 @@
 		"test": "vitest run"
 	},
 	"dependencies": {
-		"hono": "^4.7.0",
-		"@kaiwa/shared": "workspace:*"
+		"@kaiwa/shared": "workspace:*",
+		"hono": "^4.13.26"
 	},
 	"devDependencies": {
-		"wrangler": "^4.0.0",
-		"@cloudflare/workers-types": "^4.20250313.0"
+		"@cloudflare/workers-types": "^4.20250313.0",
+		"wrangler": "^4.173.1"
 	}
 }

@@ -4,7 +4,9 @@
 	"private": true,
 	"type": "module",
 	"main": "dist/index.js",
-	"bin": { "kaiwa-node": "dist/index.js" },
+	"bin": {
+		"kaiwa-node": "dist/index.js"
+	},
 	"scripts": {
 		"build": "tsc",
 		"dev": "tsx watch src/index.ts",
@@ -12,11 +14,11 @@
 		"test": "vitest run"
 	},
 	"dependencies": {
-		"ws": "^8.18.0",
-		"@kaiwa/shared": "workspace:*"
+		"@kaiwa/shared": "workspace:*",
+		"ws": "^8.23.2"
 	},
 	"devDependencies": {
-		"tsx": "^4.19.0",
-		"@types/ws": "^8.5.0"
+		"@types/ws": "^8.5.0",
+		"tsx": "^4.19.0"
 	}
 }
