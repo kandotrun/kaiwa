@@ -26,7 +26,12 @@ export function createMessage<T>(type: MessageType, payload: T): WsMessage<T> {
 
 export function parseMessage(data: string): WsMessage {
 	const parsed = JSON.parse(data);
-	if (!parsed || typeof parsed !== "object" || !parsed.type) {
+	if (
+		!parsed ||
+		typeof parsed !== "object" ||
+		typeof parsed.type !== "string" ||
+		!parsed.type.trim()
+	) {
 		throw new Error("Invalid WebSocket message format");
 	}
 	return parsed as WsMessage;

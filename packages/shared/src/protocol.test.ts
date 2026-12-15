@@ -31,6 +31,12 @@ describe("protocol", () => {
 			expect(() => parseMessage("not-json")).toThrow();
 		});
 
+		it.each([true, 1, ["auth"], {}, "   "])("rejects a malformed message type %j", (type) => {
+			expect(() => parseMessage(JSON.stringify({ type, payload: {} }))).toThrow(
+				"Invalid WebSocket message format",
+			);
+		});
+
 		it("throws on missing type field", () => {
 			expect(() => parseMessage(JSON.stringify({ payload: {} }))).toThrow(
 				"Invalid WebSocket message format",
