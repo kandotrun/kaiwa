@@ -139,6 +139,14 @@ describe("schemas", () => {
 	});
 
 	describe("ProxyNodeSchema", () => {
+		it("accepts idle nodes but rejects fractional and negative connection counts", () => {
+			const node = { id: "node-1", status: "online", lastSeen: 1 };
+			expect(ProxyNodeSchema.parse({ ...node, activeConnections: 0 }).activeConnections).toBe(0);
+			for (const activeConnections of [-1, 0.5]) {
+				expect(ProxyNodeSchema.safeParse({ ...node, activeConnections }).success).toBe(false);
+			}
+		});
+
 		it("accepts valid proxy node", () => {
 			const result = ProxyNodeSchema.safeParse({
 				id: "node-1",
