@@ -83,6 +83,22 @@ describe("validateProxyUrl", () => {
 		expect(validateProxyUrl("http://localhost:3000/")).toContain("Blocked private IP");
 	});
 
+	it("rejects bracketed IPv6 private, unspecified, IPv4-mapped, and localhost variants", () => {
+		expect(validateProxyUrl("http://[fe80::1]/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[febf::1]/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[fc00::1]/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[fd12:3456::1]/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[::]/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[::ffff:127.0.0.1]/admin")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[::ffff:169.254.169.254]/latest/meta-data/")).toContain(
+			"Blocked private IP",
+		);
+		expect(validateProxyUrl("http://[::ffff:10.0.0.1]/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://localhost./")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://sub.localhost/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://[::ffff:8.8.8.8]/")).toBe(null);
+	});
+
 	it("rejects invalid URLs", () => {
 		expect(validateProxyUrl("not-a-url")).toContain("Invalid URL");
 	});
