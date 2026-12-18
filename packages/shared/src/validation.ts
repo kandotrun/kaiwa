@@ -78,7 +78,7 @@ export function validateProxyUrl(url: string): string | null {
 		}
 		return null;
 	} catch {
-		return `Invalid URL: ${url}`;
+		return "Invalid URL";
 	}
 }
 

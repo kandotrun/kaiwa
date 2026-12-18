@@ -67,6 +67,10 @@ describe("isPrivateIp", () => {
 });
 
 describe("validateProxyUrl", () => {
+	it("does not echo a malformed URL with private query parameters", () => {
+		expect(validateProxyUrl("https://?key=example")).toBe("Invalid URL");
+	});
+
 	it("accepts valid HTTP URLs", () => {
 		expect(validateProxyUrl("https://example.com")).toBe(null);
 		expect(validateProxyUrl("http://api.example.com/path")).toBe(null);
