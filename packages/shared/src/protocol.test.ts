@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMessage, parseMessage } from "./protocol.js";
+import { SignalIceMessageSchema } from "./schemas.js";
 
 describe("protocol", () => {
 	describe("createMessage", () => {
@@ -43,4 +44,12 @@ describe("protocol", () => {
 			);
 		});
 	});
+});
+
+it("round-trips an ICE end-of-candidates marker without dropping its routing fields", () => {
+	const payload = { sessionId: "s1", targetNodeId: "peer", candidate: "" };
+	const message = createMessage("signal_ice", payload);
+	const parsed = SignalIceMessageSchema.parse(parseMessage(JSON.stringify(message)));
+	expect(parsed.payload).toEqual(payload);
+	expect(parsed.ts).toBe(message.ts);
 });
