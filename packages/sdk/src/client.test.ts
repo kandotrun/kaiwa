@@ -90,5 +90,122 @@ describe("KaiwaClient", () => {
 			client.close();
 			globalThis.WebSocket = origWS;
 		});
+
+		it("encodes UTF-8 strings, sliced Uint8Array views, large ArrayBuffers, and URLSearchParams", async () => {
+			const origWS = globalThis.WebSocket;
+			const sentPayloads: Array<{ type: string; payload: Record<string, unknown> }> = [];
+
+			globalThis.WebSocket = class MockOpenWS {
+				static CONNECTING = 0;
+				static OPEN = 1;
+				static CLOSING = 2;
+				static CLOSED = 3;
+				readyState = 1;
+				private listeners = new Map<string, Array<(ev: unknown) => void>>();
+				close = vi.fn();
+				addEventListener = vi.fn((event: string, handler: (ev: unknown) => void) => {
+					const list = this.listeners.get(event) ?? [];
+					list.push(handler);
+					this.listeners.set(event, list);
+					if (event === "open") {
+						queueMicrotask(() => handler(new Event("open")));
+					}
+				});
+				removeEventListener = vi.fn();
+				send = vi.fn((raw: string) => {
+					const parsed = JSON.parse(raw) as { type: string; payload: Record<string, unknown> };
+					sentPayloads.push(parsed);
+					if (parsed.type === "auth") {
+						this.emit("message", {
+							data: JSON.stringify({ type: "auth_ok", payload: {}, timestamp: Date.now() }),
+						});
+					} else if (parsed.type === "proxy_request") {
+						this.emit("message", {
+							data: JSON.stringify({
+								type: "proxy_response",
+								payload: {
+									requestId: parsed.payload.requestId,
+									statusCode: 200,
+									headers: { "content-type": "text/plain" },
+									body: btoa("ok"),
+								},
+								timestamp: Date.now(),
+							}),
+						});
+					}
+				});
+
+				private emit(event: string, data: unknown) {
+					for (const handler of this.listeners.get(event) ?? []) {
+						handler(data);
+					}
+				}
+			} as unknown as typeof WebSocket;
+
+			const client = new KaiwaClient({
+				apiKey: "kw_test",
+				apiSecret: "secret",
+				relayUrl: "wss://mock.example.com/ws",
+				autoReconnect: false,
+			});
+
+			try {
+				const decodeBase64 = (value: string) =>
+					Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
+				const decodeUtf8 = (value: string) => new TextDecoder().decode(decodeBase64(value));
+
+				const utf8Text = JSON.stringify({ message: "こんにちは世界 👋" });
+				const utf8Res = await client.fetch("https://example.jp/api", {
+					method: "POST",
+					headers: { "content-type": "application/json" },
+					body: utf8Text,
+				});
+				expect(utf8Res.status).toBe(200);
+				const utf8Req = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
+				expect(typeof utf8Req?.payload.body).toBe("string");
+				expect(decodeUtf8(utf8Req?.payload.body as string)).toBe(utf8Text);
+
+				const backing = new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]);
+				const slice = backing.subarray(2, 6);
+				await client.fetch("https://example.jp/bytes", {
+					method: "POST",
+					body: slice,
+				});
+				const sliceReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
+				expect(decodeBase64(sliceReq?.payload.body as string)).toEqual(
+					new Uint8Array([2, 3, 4, 5]),
+				);
+
+				const large = new Uint8Array(150 * 1024);
+				for (let i = 0; i < large.length; i++) {
+					large[i] = i & 0xff;
+				}
+				await client.fetch("https://example.jp/large", {
+					method: "POST",
+					body: large.buffer,
+				});
+				const largeReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
+				expect(decodeBase64(largeReq?.payload.body as string)).toEqual(large);
+
+				const params = new URLSearchParams({ q: "東京", page: "1" });
+				await client.fetch("https://example.jp/form", {
+					method: "POST",
+					body: params,
+				});
+				const paramsReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
+				expect(decodeUtf8(paramsReq?.payload.body as string)).toBe(params.toString());
+
+				const blob = new Blob(["日本語Blob"], { type: "text/plain" });
+				await client.fetch("https://example.jp/blob", {
+					method: "POST",
+					body: blob,
+				});
+				const blobReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
+				expect(decodeUtf8(blobReq?.payload.body as string)).toBe("日本語Blob");
+			} finally {
+				client.close();
+				globalThis.WebSocket = origWS;
+			}
+		});
 	});
 });

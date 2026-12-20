@@ -23,6 +23,37 @@ export interface KaiwaClientOptions {
 
 export type KaiwaClientState = "disconnected" | "connecting" | "connected" | "error";
 
+const BASE64_CHUNK_SIZE = 0x8000;
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+	let binary = "";
+	for (let i = 0; i < bytes.length; i += BASE64_CHUNK_SIZE) {
+		const chunk = bytes.subarray(i, i + BASE64_CHUNK_SIZE);
+		binary += String.fromCharCode(...chunk);
+	}
+	return btoa(binary);
+}
+
+async function encodeRequestBody(body: RequestInit["body"]): Promise<string | undefined> {
+	if (!body) return undefined;
+	if (typeof body === "string") {
+		return encodeBytesToBase64(new TextEncoder().encode(body));
+	}
+	if (body instanceof ArrayBuffer) {
+		return encodeBytesToBase64(new Uint8Array(body));
+	}
+	if (ArrayBuffer.isView(body)) {
+		return encodeBytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+	}
+	if (body instanceof URLSearchParams) {
+		return encodeBytesToBase64(new TextEncoder().encode(body.toString()));
+	}
+	if (typeof Blob !== "undefined" && body instanceof Blob) {
+		return encodeBytesToBase64(new Uint8Array(await body.arrayBuffer()));
+	}
+	return undefined;
+}
+
 /**
  * Kaiwa SDK — route HTTP requests through residential IPs.
  *
@@ -88,14 +119,7 @@ export class KaiwaClient {
 			});
 		}
 
-		let body: string | undefined;
-		if (init?.body) {
-			if (typeof init.body === "string") {
-				body = btoa(init.body);
-			} else if (init.body instanceof ArrayBuffer) {
-				body = btoa(String.fromCharCode(...new Uint8Array(init.body)));
-			}
-		}
+		const body = await encodeRequestBody(init?.body);
 
 		const req: ProxyRequest = {
 			requestId,
