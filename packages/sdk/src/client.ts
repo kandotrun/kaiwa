@@ -34,24 +34,34 @@ function encodeBytesToBase64(bytes: Uint8Array): string {
 	return btoa(binary);
 }
 
-async function encodeRequestBody(body: RequestInit["body"]): Promise<string | undefined> {
-	if (!body) return undefined;
+async function encodeRequestBody(
+	body: RequestInit["body"],
+): Promise<{ body?: string; contentType?: string }> {
+	if (body === undefined || body === null || body === "") return {};
 	if (typeof body === "string") {
-		return encodeBytesToBase64(new TextEncoder().encode(body));
+		return { body: encodeBytesToBase64(new TextEncoder().encode(body)) };
 	}
 	if (body instanceof ArrayBuffer) {
-		return encodeBytesToBase64(new Uint8Array(body));
+		return { body: encodeBytesToBase64(new Uint8Array(body)) };
 	}
 	if (ArrayBuffer.isView(body)) {
-		return encodeBytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength));
+		return {
+			body: encodeBytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)),
+		};
 	}
 	if (body instanceof URLSearchParams) {
-		return encodeBytesToBase64(new TextEncoder().encode(body.toString()));
+		return {
+			body: encodeBytesToBase64(new TextEncoder().encode(body.toString())),
+			contentType: "application/x-www-form-urlencoded;charset=UTF-8",
+		};
 	}
 	if (typeof Blob !== "undefined" && body instanceof Blob) {
-		return encodeBytesToBase64(new Uint8Array(await body.arrayBuffer()));
+		return {
+			body: encodeBytesToBase64(new Uint8Array(await body.arrayBuffer())),
+			contentType: body.type || undefined,
+		};
 	}
-	return undefined;
+	throw new TypeError("Unsupported request body type");
 }
 
 /**
@@ -88,6 +98,7 @@ export class KaiwaClient {
 	private _state: KaiwaClientState = "disconnected";
 	private reconnectAttempts = 0;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+	private generation = 0;
 
 	constructor(opts: KaiwaClientOptions) {
 		this.opts = {
@@ -104,9 +115,13 @@ export class KaiwaClient {
 
 	/** Send an HTTP request through the proxy network */
 	async fetch(url: string, init?: RequestInit): Promise<Response> {
+		const generation = this.generation;
 		await this.ensureConnected();
 
-		const body = await encodeRequestBody(init?.body);
+		const encoded = await encodeRequestBody(init?.body);
+		if (generation !== this.generation) {
+			throw new Error("Client closed");
+		}
 
 		if (this.pending.size >= LIMITS.MAX_PENDING_REQUESTS) {
 			throw new Error("Too many pending requests");
@@ -120,13 +135,16 @@ export class KaiwaClient {
 				headers[k] = v;
 			});
 		}
+		if (encoded.contentType && !("content-type" in headers)) {
+			headers["content-type"] = encoded.contentType;
+		}
 
 		const req: ProxyRequest = {
 			requestId,
 			method: init?.method ?? "GET",
 			url,
 			headers,
-			body,
+			body: encoded.body,
 		};
 
 		return new Promise((resolve, reject) => {
@@ -169,6 +187,7 @@ export class KaiwaClient {
 
 	/** Close the connection */
 	close() {
+		this.generation++;
 		this.opts.autoReconnect = false;
 		if (this.reconnectTimer) {
 			clearTimeout(this.reconnectTimer);

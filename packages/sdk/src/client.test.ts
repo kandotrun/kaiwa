@@ -195,14 +195,54 @@ describe("KaiwaClient", () => {
 				});
 				const paramsReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
 				expect(decodeUtf8(paramsReq?.payload.body as string)).toBe(params.toString());
+				expect((paramsReq?.payload.headers as Record<string, string>)["content-type"]).toBe(
+					"application/x-www-form-urlencoded;charset=UTF-8",
+				);
 
-				const blob = new Blob(["日本語Blob"], { type: "text/plain" });
+				const blob = new Blob(["日本語Blob"], { type: "text/plain;charset=utf-8" });
 				await client.fetch("https://example.jp/blob", {
 					method: "POST",
 					body: blob,
 				});
 				const blobReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
 				expect(decodeUtf8(blobReq?.payload.body as string)).toBe("日本語Blob");
+				expect((blobReq?.payload.headers as Record<string, string>)["content-type"]).toBe(
+					"text/plain;charset=utf-8",
+				);
+
+				await client.fetch("https://example.jp/blob-custom", {
+					method: "POST",
+					headers: { "Content-Type": "application/octet-stream" },
+					body: blob,
+				});
+				const customReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
+				expect((customReq?.payload.headers as Record<string, string>)["content-type"]).toBe(
+					"application/octet-stream",
+				);
+
+				await expect(
+					client.fetch("https://example.jp/unsupported", {
+						method: "POST",
+						body: new FormData(),
+					}),
+				).rejects.toThrow(TypeError);
+
+				let releaseBlob!: () => void;
+				const slowBlob = new Blob(["late"]);
+				vi.spyOn(slowBlob, "arrayBuffer").mockImplementation(
+					() =>
+						new Promise<ArrayBuffer>((resolve) => {
+							releaseBlob = () => resolve(new Uint8Array([1, 2, 3]).buffer);
+						}),
+				);
+				const pendingSlow = client.fetch("https://example.jp/slow-blob", {
+					method: "POST",
+					body: slowBlob,
+				});
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				client.close();
+				releaseBlob();
+				await expect(pendingSlow).rejects.toThrow("Client closed");
 			} finally {
 				client.close();
 				globalThis.WebSocket = origWS;
