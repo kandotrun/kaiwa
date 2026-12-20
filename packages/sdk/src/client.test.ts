@@ -1,3 +1,4 @@
+import { LIMITS } from "@kaiwa/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { KaiwaClient } from "./client.js";
 
@@ -202,6 +203,68 @@ describe("KaiwaClient", () => {
 				});
 				const blobReq = sentPayloads.filter((m) => m.type === "proxy_request").at(-1);
 				expect(decodeUtf8(blobReq?.payload.body as string)).toBe("日本語Blob");
+			} finally {
+				client.close();
+				globalThis.WebSocket = origWS;
+			}
+		});
+
+		it("enforces MAX_PENDING_REQUESTS for concurrent requests", async () => {
+			const origWS = globalThis.WebSocket;
+			let proxySent = 0;
+
+			globalThis.WebSocket = class MockHungWS {
+				static CONNECTING = 0;
+				static OPEN = 1;
+				static CLOSING = 2;
+				static CLOSED = 3;
+				readyState = 1;
+				private listeners = new Map<string, Array<(ev: unknown) => void>>();
+				close = vi.fn();
+				addEventListener = vi.fn((event: string, handler: (ev: unknown) => void) => {
+					const list = this.listeners.get(event) ?? [];
+					list.push(handler);
+					this.listeners.set(event, list);
+					if (event === "open") {
+						queueMicrotask(() => handler(new Event("open")));
+					}
+				});
+				removeEventListener = vi.fn();
+				send = vi.fn((raw: string) => {
+					const parsed = JSON.parse(raw) as { type: string };
+					if (parsed.type === "auth") {
+						for (const handler of this.listeners.get("message") ?? []) {
+							handler({
+								data: JSON.stringify({ type: "auth_ok", payload: {}, timestamp: Date.now() }),
+							});
+						}
+					} else if (parsed.type === "proxy_request") {
+						proxySent++;
+					}
+				});
+			} as unknown as typeof WebSocket;
+
+			const client = new KaiwaClient({
+				apiKey: "kw_test",
+				apiSecret: "secret",
+				relayUrl: "wss://mock.example.com/ws",
+				timeout: 5000,
+				autoReconnect: false,
+			});
+
+			try {
+				const attempts = Array.from({ length: LIMITS.MAX_PENDING_REQUESTS + 1 }, (_, i) =>
+					client.fetch(`https://example.jp/item/${i}`).catch((err: Error) => err),
+				);
+				// Wait a tick for the overflow request to reject while the first 100 remain pending
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(proxySent).toBe(LIMITS.MAX_PENDING_REQUESTS);
+				client.close();
+				const results = await Promise.all(attempts);
+				const overflowErrors = results.filter(
+					(r): r is Error => r instanceof Error && r.message === "Too many pending requests",
+				);
+				expect(overflowErrors).toHaveLength(1);
 			} finally {
 				client.close();
 				globalThis.WebSocket = origWS;

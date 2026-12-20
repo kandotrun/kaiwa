@@ -106,6 +106,8 @@ export class KaiwaClient {
 	async fetch(url: string, init?: RequestInit): Promise<Response> {
 		await this.ensureConnected();
 
+		const body = await encodeRequestBody(init?.body);
+
 		if (this.pending.size >= LIMITS.MAX_PENDING_REQUESTS) {
 			throw new Error("Too many pending requests");
 		}
@@ -118,8 +120,6 @@ export class KaiwaClient {
 				headers[k] = v;
 			});
 		}
-
-		const body = await encodeRequestBody(init?.body);
 
 		const req: ProxyRequest = {
 			requestId,
