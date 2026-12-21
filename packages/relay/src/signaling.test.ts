@@ -262,6 +262,8 @@ describe("SignalingRoom", () => {
 			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
 			const pendingRequests = (room as unknown as { pendingRequests: Map<string, unknown> })
 				.pendingRequests;
+			const activeClientRequestIds = (room as unknown as { activeClientRequestIds: Set<string> })
+				.activeClientRequestIds;
 
 			sessions.set(clientWs, {
 				ws: clientWs,
@@ -293,12 +295,17 @@ describe("SignalingRoom", () => {
 					}),
 				),
 			);
-			expect(pendingRequests.has(requestId)).toBe(true);
 			expect(nodeWs.sentMessages).toHaveLength(1);
+			const forwardedReq = JSON.parse(nodeWs.sentMessages[0]);
+			const relayRequestId = forwardedReq.payload.requestId as string;
+			expect(relayRequestId).not.toBe(requestId);
+			expect(pendingRequests.has(relayRequestId)).toBe(true);
+			expect(activeClientRequestIds.has(requestId)).toBe(true);
 
 			await room.webSocketClose(nodeWs);
 
-			expect(pendingRequests.has(requestId)).toBe(false);
+			expect(pendingRequests.size).toBe(0);
+			expect(activeClientRequestIds.has(requestId)).toBe(false);
 			expect(clientWs.sentMessages).toHaveLength(1);
 			const errMsg = JSON.parse(clientWs.sentMessages[0]);
 			expect(errMsg.type).toBe("proxy_error");
@@ -358,6 +365,8 @@ describe("SignalingRoom", () => {
 					}),
 				),
 			);
+			const relayRequestId = JSON.parse(assignedNodeWs.sentMessages[0]).payload.requestId as string;
+			expect(relayRequestId).not.toBe(requestId);
 
 			// Add a second node after routing so we know node-assigned owns requestId
 			sessions.set(otherNodeWs, {
@@ -375,7 +384,7 @@ describe("SignalingRoom", () => {
 				attackerClientWs,
 				JSON.stringify(
 					createMessage("proxy_response", {
-						requestId,
+						requestId: relayRequestId,
 						statusCode: 200,
 						headers: {},
 						body: "c3Bvb2ZlZA==",
@@ -390,7 +399,7 @@ describe("SignalingRoom", () => {
 				otherNodeWs,
 				JSON.stringify(
 					createMessage("proxy_error", {
-						requestId,
+						requestId: relayRequestId,
 						code: "PROXY_REQUEST_FAILED",
 						message: "spoofed",
 					}),
@@ -399,12 +408,12 @@ describe("SignalingRoom", () => {
 			expect(clientWs.sentMessages).toHaveLength(0);
 			expect(JSON.parse(otherNodeWs.sentMessages[0]).type).toBe("error");
 
-			// The assigned node can still deliver the genuine response
+			// The assigned node can still deliver the genuine response using the dispatch ID
 			await room.webSocketMessage(
 				assignedNodeWs,
 				JSON.stringify(
 					createMessage("proxy_response", {
-						requestId,
+						requestId: relayRequestId,
 						statusCode: 200,
 						headers: { "content-type": "text/plain" },
 						body: "b2s=",
@@ -414,7 +423,193 @@ describe("SignalingRoom", () => {
 			expect(clientWs.sentMessages).toHaveLength(1);
 			const forwarded = JSON.parse(clientWs.sentMessages[0]);
 			expect(forwarded.type).toBe("proxy_response");
+			expect(forwarded.payload.requestId).toBe(requestId);
 			expect(forwarded.payload.body).toBe("b2s=");
+		});
+
+		it("rejects duplicate in-flight client request IDs with REQUEST_ID_COLLISION", async () => {
+			const client1Ws = createMockWebSocket();
+			const client2Ws = createMockWebSocket();
+			const nodeWs = createMockWebSocket();
+			const sessions = (room as unknown as { sessions: Map<WebSocket, unknown> }).sessions;
+			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
+
+			sessions.set(client1Ws, {
+				ws: client1Ws,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_client_1",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(client2Ws, {
+				ws: client2Ws,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_client_2",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(nodeWs, {
+				ws: nodeWs,
+				isNode: true,
+				nodeId: "node-1",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-1", { id: "node-1", status: "online", lastSeen: Date.now() });
+
+			const requestId = "550e8400-e29b-41d4-a716-446655440004";
+			const reqMsg = JSON.stringify(
+				createMessage("proxy_request", {
+					requestId,
+					method: "GET",
+					url: "https://example.com",
+					headers: {},
+				}),
+			);
+			await room.webSocketMessage(client1Ws, reqMsg);
+			await room.webSocketMessage(client2Ws, reqMsg);
+
+			expect(nodeWs.sentMessages).toHaveLength(1);
+			expect(client2Ws.sentMessages).toHaveLength(1);
+			expect(JSON.parse(client2Ws.sentMessages[0]).payload.code).toBe("REQUEST_ID_COLLISION");
+		});
+
+		it("drops stale pre-disconnect responses on reconnected node when client requestId is reused", async () => {
+			const client1Ws = createMockWebSocket();
+			const client2Ws = createMockWebSocket();
+			const oldNodeWs = createMockWebSocket();
+			const newNodeWs = createMockWebSocket();
+			const sessions = (room as unknown as { sessions: Map<WebSocket, unknown> }).sessions;
+			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
+			const pendingRequests = (room as unknown as { pendingRequests: Map<string, unknown> })
+				.pendingRequests;
+			const activeClientRequestIds = (room as unknown as { activeClientRequestIds: Set<string> })
+				.activeClientRequestIds;
+
+			sessions.set(client1Ws, {
+				ws: client1Ws,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_client_1",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(client2Ws, {
+				ws: client2Ws,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_client_2",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(oldNodeWs, {
+				ws: oldNodeWs,
+				isNode: true,
+				nodeId: "node-1",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-1", { id: "node-1", status: "online", lastSeen: Date.now() });
+
+			const reusedRequestId = "550e8400-e29b-41d4-a716-446655440005";
+
+			// 1. Client 1 dispatches a request to oldNodeWs
+			await room.webSocketMessage(
+				client1Ws,
+				JSON.stringify(
+					createMessage("proxy_request", {
+						requestId: reusedRequestId,
+						method: "GET",
+						url: "https://example.com/secret-client-1",
+						headers: {},
+					}),
+				),
+			);
+			const firstRelayId = JSON.parse(oldNodeWs.sentMessages[0]).payload.requestId as string;
+			expect(firstRelayId).not.toBe(reusedRequestId);
+
+			// 2. oldNodeWs disconnects, notifying client1 and freeing reusedRequestId
+			await room.webSocketClose(oldNodeWs);
+			expect(JSON.parse(client1Ws.sentMessages[0]).payload.code).toBe("NODE_OFFLINE");
+
+			// 3. Same node reconnects on newNodeWs
+			sessions.set(newNodeWs, {
+				ws: newNodeWs,
+				isNode: true,
+				nodeId: "node-1",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-1", { id: "node-1", status: "online", lastSeen: Date.now() });
+
+			// 4. Client 2 (different client) reuses the exact same client requestId
+			await room.webSocketMessage(
+				client2Ws,
+				JSON.stringify(
+					createMessage("proxy_request", {
+						requestId: reusedRequestId,
+						method: "GET",
+						url: "https://example.com/client-2",
+						headers: {},
+					}),
+				),
+			);
+			const secondRelayId = JSON.parse(newNodeWs.sentMessages[0]).payload.requestId as string;
+			expect(secondRelayId).not.toBe(reusedRequestId);
+			expect(secondRelayId).not.toBe(firstRelayId);
+
+			// 5. Stale response (and stale error) from pre-disconnect dispatch arrives on newNodeWs
+			await room.webSocketMessage(
+				newNodeWs,
+				JSON.stringify(
+					createMessage("proxy_response", {
+						requestId: firstRelayId,
+						statusCode: 200,
+						headers: { "x-secret": "from-client-1" },
+						body: "c3RhbGU=",
+					}),
+				),
+			);
+			await room.webSocketMessage(
+				newNodeWs,
+				JSON.stringify(
+					createMessage("proxy_error", {
+						requestId: firstRelayId,
+						code: "PROXY_REQUEST_FAILED",
+						message: "stale error",
+					}),
+				),
+			);
+
+			// Must be dropped without delivering to client2 or clearing the active dispatch
+			expect(client2Ws.sentMessages).toHaveLength(0);
+			expect(pendingRequests.has(secondRelayId)).toBe(true);
+			expect(activeClientRequestIds.has(reusedRequestId)).toBe(true);
+
+			// 6. Genuine response for the second dispatch arrives and is rewritten to clientRequestId
+			await room.webSocketMessage(
+				newNodeWs,
+				JSON.stringify(
+					createMessage("proxy_response", {
+						requestId: secondRelayId,
+						statusCode: 200,
+						headers: { "content-type": "text/plain" },
+						body: "ZnJlc2g=",
+					}),
+				),
+			);
+			expect(client2Ws.sentMessages).toHaveLength(1);
+			const delivered = JSON.parse(client2Ws.sentMessages[0]);
+			expect(delivered.type).toBe("proxy_response");
+			expect(delivered.payload.requestId).toBe(reusedRequestId);
+			expect(delivered.payload.body).toBe("ZnJlc2g=");
+			expect(pendingRequests.size).toBe(0);
+			expect(activeClientRequestIds.size).toBe(0);
 		});
 
 		it("cleans up pending request and notifies client if forwarding to node throws", async () => {
@@ -427,6 +622,8 @@ describe("SignalingRoom", () => {
 			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
 			const pendingRequests = (room as unknown as { pendingRequests: Map<string, unknown> })
 				.pendingRequests;
+			const activeClientRequestIds = (room as unknown as { activeClientRequestIds: Set<string> })
+				.activeClientRequestIds;
 
 			sessions.set(clientWs, {
 				ws: clientWs,
@@ -463,7 +660,8 @@ describe("SignalingRoom", () => {
 				),
 			);
 
-			expect(pendingRequests.has(requestId)).toBe(false);
+			expect(pendingRequests.size).toBe(0);
+			expect(activeClientRequestIds.has(requestId)).toBe(false);
 			expect(clientWs.sentMessages).toHaveLength(1);
 			const errMsg = JSON.parse(clientWs.sentMessages[0]);
 			expect(errMsg.type).toBe("error");
