@@ -33,6 +33,7 @@ export interface AgentConfig {
 export class ProxyAgent {
 	private ws: WebSocket | null = null;
 	private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private proxyServer: ProxyServer;
 	private config: Required<
 		Pick<AgentConfig, "relayUrl" | "nodeId" | "preSharedKey" | "nodeSecret" | "heartbeatInterval">
@@ -63,6 +64,10 @@ export class ProxyAgent {
 			clearInterval(this.heartbeatTimer);
 			this.heartbeatTimer = null;
 		}
+		if (this.reconnectTimer) {
+			clearTimeout(this.reconnectTimer);
+			this.reconnectTimer = null;
+		}
 		this.ws?.close();
 		this.ws = null;
 		console.log("[kaiwa-agent] Stopped");
@@ -71,54 +76,72 @@ export class ProxyAgent {
 	private async connect(): Promise<void> {
 		if (this.stopping) return;
 
+		let ws: WebSocket;
 		try {
-			this.ws = new WebSocket(this.config.relayUrl);
+			ws = new WebSocket(this.config.relayUrl);
 		} catch (err) {
 			console.error("[kaiwa-agent] Connection failed:", (err as Error).message);
 			this.scheduleReconnect();
 			return;
 		}
+		this.ws = ws;
 
-		this.ws.on("open", async () => {
+		ws.on("open", async () => {
+			if (this.ws !== ws) return;
 			console.log("[kaiwa-agent] Connected to relay");
 			this.reconnectAttempts = 0;
-			await this.register();
-			this.startHeartbeat();
+			await this.register(ws);
+			if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+				this.startHeartbeat(ws);
+			}
 		});
 
-		this.ws.on("message", async (data) => {
+		ws.on("message", async (data) => {
+			if (this.ws !== ws) return;
 			try {
 				const msg = parseMessage(data.toString());
-				await this.handleMessage(msg);
+				await this.handleMessage(msg, ws);
 			} catch (err) {
 				console.error("[kaiwa-agent] Message parse error:", (err as Error).message);
 			}
 		});
 
-		this.ws.on("close", () => {
+		ws.on("close", () => {
+			if (this.ws !== ws) return;
+			this.ws = null;
+			if (this.heartbeatTimer) {
+				clearInterval(this.heartbeatTimer);
+				this.heartbeatTimer = null;
+			}
 			if (!this.stopping) {
 				console.log("[kaiwa-agent] Disconnected");
 				this.scheduleReconnect();
 			}
 		});
 
-		this.ws.on("error", (err) => {
+		ws.on("error", (err) => {
 			console.error("[kaiwa-agent] WebSocket error:", err.message);
 		});
 	}
 
 	private scheduleReconnect(): void {
 		if (this.stopping) return;
+		if (this.reconnectTimer) {
+			clearTimeout(this.reconnectTimer);
+		}
 		this.reconnectAttempts++;
 		const delay = Math.min(
 			TIMEOUTS.RECONNECT_BASE_DELAY * 2 ** this.reconnectAttempts,
 			TIMEOUTS.RECONNECT_MAX_DELAY,
 		);
 		console.log(`[kaiwa-agent] Reconnecting in ${delay}ms (attempt ${this.reconnectAttempts})`);
-		setTimeout(() => this.connect(), delay);
+		this.reconnectTimer = setTimeout(() => {
+			this.reconnectTimer = null;
+			void this.connect();
+		}, delay);
 	}
 
-	private async register(): Promise<void> {
+	private async register(ws: WebSocket): Promise<void> {
 		const timestamp = Date.now();
 		const data = `${this.config.nodeId}:${this.config.preSharedKey}:${timestamp}`;
 		const signature = await hmacSign(this.config.nodeSecret, data);
@@ -134,10 +157,11 @@ export class ProxyAgent {
 				country: this.config.country,
 				city: this.config.city,
 			}),
+			ws,
 		);
 	}
 
-	private startHeartbeat(): void {
+	private startHeartbeat(ws: WebSocket): void {
 		if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
 		this.heartbeatTimer = setInterval(() => {
 			this.send(
@@ -145,11 +169,12 @@ export class ProxyAgent {
 					nodeId: this.config.nodeId,
 					activeConnections: this.activeRequests,
 				}),
+				ws,
 			);
 		}, this.config.heartbeatInterval);
 	}
 
-	private async handleMessage(msg: WsMessage): Promise<void> {
+	private async handleMessage(msg: WsMessage, ws: WebSocket): Promise<void> {
 		switch (msg.type) {
 			case "auth_ok": {
 				const payload = msg.payload as { nodeId?: string };
@@ -159,7 +184,9 @@ export class ProxyAgent {
 			case "auth_error": {
 				const payload = msg.payload as { message?: string };
 				console.error(`[kaiwa-agent] Auth failed: ${payload.message}`);
-				this.stop();
+				if (this.ws === ws) {
+					this.stop();
+				}
 				break;
 			}
 			case "proxy_request": {
@@ -168,11 +195,12 @@ export class ProxyAgent {
 				const startTime = Date.now();
 				try {
 					const response = await this.proxyServer.handleRequest(payload);
-					this.send(createMessage("proxy_response", response));
-					// Log only metadata, never URLs or bodies
-					console.log(
-						`[kaiwa-agent] req=${payload.requestId} status=${response.statusCode} time=${Date.now() - startTime}ms`,
-					);
+					if (this.send(createMessage("proxy_response", response), ws)) {
+						// Log only metadata, never URLs or bodies
+						console.log(
+							`[kaiwa-agent] req=${payload.requestId} status=${response.statusCode} time=${Date.now() - startTime}ms`,
+						);
+					}
 				} catch (err) {
 					this.send(
 						createMessage("proxy_error", {
@@ -180,6 +208,7 @@ export class ProxyAgent {
 							code: "PROXY_REQUEST_FAILED",
 							message: err instanceof Error ? err.message : "Unknown error",
 						}),
+						ws,
 					);
 				} finally {
 					this.activeRequests--;
@@ -194,9 +223,11 @@ export class ProxyAgent {
 		}
 	}
 
-	private send(msg: WsMessage): void {
-		if (this.ws?.readyState === WebSocket.OPEN) {
-			this.ws.send(JSON.stringify(msg));
+	private send(msg: WsMessage, ws: WebSocket): boolean {
+		if (this.ws === ws && ws.readyState === WebSocket.OPEN) {
+			ws.send(JSON.stringify(msg));
+			return true;
 		}
+		return false;
 	}
 }
