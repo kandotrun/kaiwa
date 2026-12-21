@@ -21,6 +21,11 @@ interface Session {
 	requestTimestamps: number[];
 }
 
+interface PendingRequest {
+	clientWs: WebSocket;
+	nodeWs: WebSocket;
+}
+
 /**
  * Durable Object — manages WebSocket connections for signaling & relay.
  *
@@ -36,8 +41,8 @@ interface Session {
 export class SignalingRoom {
 	private sessions = new Map<WebSocket, Session>();
 	private nodes = new Map<string, ProxyNode>();
-	/** Maps request IDs to the WebSocket of the requesting client */
-	private pendingRequests = new Map<string, WebSocket>();
+	/** Maps request IDs to the requesting client and assigned node WebSockets */
+	private pendingRequests = new Map<string, PendingRequest>();
 	/** Round-robin index for node selection */
 	private roundRobinIndex = 0;
 	/** Cleanup interval */
@@ -141,7 +146,7 @@ export class SignalingRoom {
 				break;
 			case "proxy_response":
 			case "proxy_error":
-				this.handleProxyResponse(msg);
+				this.handleProxyResponse(session, msg, ws);
 				break;
 			case "signal_offer":
 			case "signal_answer":
@@ -156,10 +161,25 @@ export class SignalingRoom {
 		if (session?.nodeId) {
 			this.nodes.delete(session.nodeId);
 		}
-		// Clean up any pending requests for this session
-		for (const [reqId, reqWs] of this.pendingRequests) {
-			if (reqWs === ws) {
+		// Clean up any pending requests owned by or routed to this session
+		for (const [reqId, pending] of this.pendingRequests) {
+			if (pending.clientWs === ws) {
 				this.pendingRequests.delete(reqId);
+			} else if (pending.nodeWs === ws) {
+				this.pendingRequests.delete(reqId);
+				try {
+					pending.clientWs.send(
+						JSON.stringify(
+							createMessage("proxy_error", {
+								requestId: reqId,
+								code: "NODE_OFFLINE",
+								message: "Assigned proxy node disconnected",
+							}),
+						),
+					);
+				} catch {
+					// Client disconnected
+				}
 			}
 		}
 		this.sessions.delete(ws);
@@ -295,24 +315,57 @@ export class SignalingRoom {
 		}
 
 		// Track the pending request
-		this.pendingRequests.set(payload.requestId, clientWs);
+		this.pendingRequests.set(payload.requestId, {
+			clientWs,
+			nodeWs: nodeSession.ws,
+		});
 
 		// Forward to node
-		nodeSession.ws.send(JSON.stringify(msg));
+		try {
+			nodeSession.ws.send(JSON.stringify(msg));
+		} catch {
+			this.pendingRequests.delete(payload.requestId);
+			this.sendError(
+				clientWs,
+				"NODE_OFFLINE",
+				"Failed to forward request to node",
+				payload.requestId,
+			);
+		}
 	}
 
-	private handleProxyResponse(msg: WsMessage) {
+	private handleProxyResponse(session: Session, msg: WsMessage, senderWs: WebSocket) {
 		const payload = msg.payload as { requestId?: string };
 		if (!payload.requestId) return;
 
-		const clientWs = this.pendingRequests.get(payload.requestId);
-		if (clientWs) {
-			this.pendingRequests.delete(payload.requestId);
-			try {
-				clientWs.send(JSON.stringify(msg));
-			} catch {
-				// Client disconnected
-			}
+		if (!session.isNode) {
+			this.sendError(
+				senderWs,
+				"AUTH_REQUIRED",
+				"Only proxy nodes can send proxy responses",
+				payload.requestId,
+			);
+			return;
+		}
+
+		const pending = this.pendingRequests.get(payload.requestId);
+		if (!pending) return;
+
+		if (pending.nodeWs !== senderWs) {
+			this.sendError(
+				senderWs,
+				"INVALID_MESSAGE",
+				"Request is not assigned to this node",
+				payload.requestId,
+			);
+			return;
+		}
+
+		this.pendingRequests.delete(payload.requestId);
+		try {
+			pending.clientWs.send(JSON.stringify(msg));
+		} catch {
+			// Client disconnected
 		}
 	}
 

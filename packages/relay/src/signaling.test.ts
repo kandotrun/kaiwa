@@ -254,5 +254,221 @@ describe("SignalingRoom", () => {
 			expect(sessions.has(ws)).toBe(false);
 			expect(nodes.has("node-1")).toBe(false);
 		});
+
+		it("notifies waiting clients and clears pending requests when assigned node disconnects", async () => {
+			const clientWs = createMockWebSocket();
+			const nodeWs = createMockWebSocket();
+			const sessions = (room as unknown as { sessions: Map<WebSocket, unknown> }).sessions;
+			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
+			const pendingRequests = (room as unknown as { pendingRequests: Map<string, unknown> })
+				.pendingRequests;
+
+			sessions.set(clientWs, {
+				ws: clientWs,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_client",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(nodeWs, {
+				ws: nodeWs,
+				isNode: true,
+				nodeId: "node-1",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-1", { id: "node-1", status: "online", lastSeen: Date.now() });
+
+			const requestId = "550e8400-e29b-41d4-a716-446655440001";
+			await room.webSocketMessage(
+				clientWs,
+				JSON.stringify(
+					createMessage("proxy_request", {
+						requestId,
+						method: "GET",
+						url: "https://example.com",
+						headers: {},
+					}),
+				),
+			);
+			expect(pendingRequests.has(requestId)).toBe(true);
+			expect(nodeWs.sentMessages).toHaveLength(1);
+
+			await room.webSocketClose(nodeWs);
+
+			expect(pendingRequests.has(requestId)).toBe(false);
+			expect(clientWs.sentMessages).toHaveLength(1);
+			const errMsg = JSON.parse(clientWs.sentMessages[0]);
+			expect(errMsg.type).toBe("proxy_error");
+			expect(errMsg.payload.requestId).toBe(requestId);
+			expect(errMsg.payload.code).toBe("NODE_OFFLINE");
+		});
+	});
+
+	describe("proxy response authorization and send failure cleanup", () => {
+		it("rejects proxy_response and proxy_error spoofed by clients or unassigned nodes without dropping the pending request", async () => {
+			const clientWs = createMockWebSocket();
+			const attackerClientWs = createMockWebSocket();
+			const assignedNodeWs = createMockWebSocket();
+			const otherNodeWs = createMockWebSocket();
+			const sessions = (room as unknown as { sessions: Map<WebSocket, unknown> }).sessions;
+			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
+
+			sessions.set(clientWs, {
+				ws: clientWs,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_victim",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(attackerClientWs, {
+				ws: attackerClientWs,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_attacker",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(assignedNodeWs, {
+				ws: assignedNodeWs,
+				isNode: true,
+				nodeId: "node-assigned",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-assigned", {
+				id: "node-assigned",
+				status: "online",
+				lastSeen: Date.now(),
+			});
+
+			const requestId = "550e8400-e29b-41d4-a716-446655440002";
+			await room.webSocketMessage(
+				clientWs,
+				JSON.stringify(
+					createMessage("proxy_request", {
+						requestId,
+						method: "GET",
+						url: "https://example.com",
+						headers: {},
+					}),
+				),
+			);
+
+			// Add a second node after routing so we know node-assigned owns requestId
+			sessions.set(otherNodeWs, {
+				ws: otherNodeWs,
+				isNode: true,
+				nodeId: "node-other",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-other", { id: "node-other", status: "online", lastSeen: Date.now() });
+
+			// Spoofed response from another client must be rejected
+			await room.webSocketMessage(
+				attackerClientWs,
+				JSON.stringify(
+					createMessage("proxy_response", {
+						requestId,
+						statusCode: 200,
+						headers: {},
+						body: "c3Bvb2ZlZA==",
+					}),
+				),
+			);
+			expect(clientWs.sentMessages).toHaveLength(0);
+			expect(JSON.parse(attackerClientWs.sentMessages[0]).type).toBe("error");
+
+			// Spoofed error from an unassigned node must also be rejected
+			await room.webSocketMessage(
+				otherNodeWs,
+				JSON.stringify(
+					createMessage("proxy_error", {
+						requestId,
+						code: "PROXY_REQUEST_FAILED",
+						message: "spoofed",
+					}),
+				),
+			);
+			expect(clientWs.sentMessages).toHaveLength(0);
+			expect(JSON.parse(otherNodeWs.sentMessages[0]).type).toBe("error");
+
+			// The assigned node can still deliver the genuine response
+			await room.webSocketMessage(
+				assignedNodeWs,
+				JSON.stringify(
+					createMessage("proxy_response", {
+						requestId,
+						statusCode: 200,
+						headers: { "content-type": "text/plain" },
+						body: "b2s=",
+					}),
+				),
+			);
+			expect(clientWs.sentMessages).toHaveLength(1);
+			const forwarded = JSON.parse(clientWs.sentMessages[0]);
+			expect(forwarded.type).toBe("proxy_response");
+			expect(forwarded.payload.body).toBe("b2s=");
+		});
+
+		it("cleans up pending request and notifies client if forwarding to node throws", async () => {
+			const clientWs = createMockWebSocket();
+			const brokenNodeWs = createMockWebSocket();
+			brokenNodeWs.send = vi.fn(() => {
+				throw new Error("socket closed");
+			});
+			const sessions = (room as unknown as { sessions: Map<WebSocket, unknown> }).sessions;
+			const nodes = (room as unknown as { nodes: Map<string, unknown> }).nodes;
+			const pendingRequests = (room as unknown as { pendingRequests: Map<string, unknown> })
+				.pendingRequests;
+
+			sessions.set(clientWs, {
+				ws: clientWs,
+				isNode: false,
+				authenticated: true,
+				apiKey: "kw_client",
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			sessions.set(brokenNodeWs, {
+				ws: brokenNodeWs,
+				isNode: true,
+				nodeId: "node-broken",
+				authenticated: true,
+				seenRequestIds: new Set(),
+				requestTimestamps: [],
+			});
+			nodes.set("node-broken", {
+				id: "node-broken",
+				status: "online",
+				lastSeen: Date.now(),
+			});
+
+			const requestId = "550e8400-e29b-41d4-a716-446655440003";
+			await room.webSocketMessage(
+				clientWs,
+				JSON.stringify(
+					createMessage("proxy_request", {
+						requestId,
+						method: "GET",
+						url: "https://example.com",
+						headers: {},
+					}),
+				),
+			);
+
+			expect(pendingRequests.has(requestId)).toBe(false);
+			expect(clientWs.sentMessages).toHaveLength(1);
+			const errMsg = JSON.parse(clientWs.sentMessages[0]);
+			expect(errMsg.type).toBe("error");
+			expect(errMsg.payload.code).toBe("NODE_OFFLINE");
+			expect(errMsg.payload.requestId).toBe(requestId);
+		});
 	});
 });
