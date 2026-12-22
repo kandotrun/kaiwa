@@ -1,3 +1,4 @@
+import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import {
@@ -9,16 +10,92 @@ import {
 	validateProxyUrl,
 } from "@kaiwa/shared";
 
+class BlockedPrivateIpError extends Error {
+	constructor() {
+		super("Blocked: private IP address");
+		this.name = "BlockedPrivateIpError";
+	}
+}
+
+type LookupFn = (
+	hostname: string,
+	options: dns.LookupAllOptions,
+	callback: (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void,
+) => void;
+
+type LookupAllCallback = (
+	err: NodeJS.ErrnoException | null,
+	addresses: dns.LookupAddress[],
+) => void;
+type LookupSingleCallback = (
+	err: NodeJS.ErrnoException | null,
+	address: string,
+	family: number,
+) => void;
+
+function createSafeLookup(resolveAll: LookupFn): http.RequestOptions["lookup"] {
+	return ((
+		hostname: string,
+		options: dns.LookupOptions | LookupSingleCallback,
+		callback?: LookupSingleCallback | LookupAllCallback,
+	) => {
+		const opts = typeof options === "function" ? {} : options;
+		const cb = typeof options === "function" ? options : callback;
+		if (!cb) return;
+
+		resolveAll(hostname, { ...opts, all: true }, (err, addresses) => {
+			if (opts.all) {
+				const allCb = cb as LookupAllCallback;
+				if (err) {
+					allCb(err, []);
+					return;
+				}
+				if (!addresses || addresses.length === 0) {
+					allCb(new Error("No DNS addresses resolved") as NodeJS.ErrnoException, []);
+					return;
+				}
+				if (addresses.some((entry) => isPrivateIp(entry.address))) {
+					allCb(new BlockedPrivateIpError() as NodeJS.ErrnoException, []);
+					return;
+				}
+				allCb(null, addresses);
+				return;
+			}
+
+			const singleCb = cb as LookupSingleCallback;
+			if (err) {
+				singleCb(err, "", 4);
+				return;
+			}
+			if (!addresses || addresses.length === 0) {
+				singleCb(new Error("No DNS addresses resolved") as NodeJS.ErrnoException, "", 4);
+				return;
+			}
+			if (addresses.some((entry) => isPrivateIp(entry.address))) {
+				singleCb(new BlockedPrivateIpError() as NodeJS.ErrnoException, "", 4);
+				return;
+			}
+			singleCb(null, addresses[0].address, addresses[0].family);
+		});
+	}) as http.RequestOptions["lookup"];
+}
+
 /**
  * ProxyServer handles HTTP requests on behalf of clients.
  *
  * Security:
- * - Blocks private/internal IPs (SSRF prevention)
+ * - Blocks private/internal IPs (SSRF prevention), including resolved DNS targets
  * - Strips sensitive headers
  * - Does NOT store any proxied data
  * - Request timeout handling
  */
 export class ProxyServer {
+	private readonly safeLookup: http.RequestOptions["lookup"];
+
+	constructor(lookupAll: LookupFn = (hostname, options, cb) => dns.lookup(hostname, options, cb)) {
+		this.safeLookup = createSafeLookup(lookupAll);
+	}
+
 	async handleRequest(msg: ProxyRequest): Promise<ProxyResponse> {
 		// Validate URL
 		const urlError = validateProxyUrl(msg.url);
@@ -75,6 +152,7 @@ export class ProxyServer {
 						method: msg.method,
 						headers: sanitizedHeaders,
 						timeout: TIMEOUTS.PROXY_REQUEST,
+						lookup: this.safeLookup,
 					},
 					(res) => {
 						const chunks: Buffer[] = [];
@@ -113,6 +191,14 @@ export class ProxyServer {
 				});
 			});
 		} catch (err) {
+			if (err instanceof BlockedPrivateIpError) {
+				return {
+					requestId: msg.requestId,
+					statusCode: 403,
+					headers: {},
+					body: err.message,
+				};
+			}
 			return {
 				requestId: msg.requestId,
 				statusCode: 502,

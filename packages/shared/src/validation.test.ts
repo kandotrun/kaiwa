@@ -30,6 +30,16 @@ describe("isPrivateIp", () => {
 
 	it("blocks localhost", () => {
 		expect(isPrivateIp("localhost")).toBe(true);
+		expect(isPrivateIp("localhost.")).toBe(true);
+		expect(isPrivateIp("localhost.localdomain")).toBe(true);
+		expect(isPrivateIp("sub.localhost.localdomain.")).toBe(true);
+	});
+
+	it("blocks trailing-dot private IPv4 literals", () => {
+		expect(isPrivateIp("127.0.0.1.")).toBe(true);
+		expect(isPrivateIp("10.0.0.1.")).toBe(true);
+		expect(isPrivateIp("100.65.0.1.")).toBe(true);
+		expect(isPrivateIp("8.8.8.8.")).toBe(false);
 	});
 
 	it("blocks 0.0.0.0/8", () => {

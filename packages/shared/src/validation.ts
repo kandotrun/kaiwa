@@ -134,12 +134,17 @@ export function isPrivateIp(hostname: string): boolean {
 	const bare = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
 	const normalizedHost = bare.endsWith(".") ? bare.slice(0, -1) : bare;
 
-	// Block localhost and *.localhost (with or without trailing dot)
-	if (normalizedHost === "localhost" || normalizedHost.endsWith(".localhost")) {
+	// Block localhost, *.localhost, and localhost.localdomain (with or without trailing dot)
+	if (
+		normalizedHost === "localhost" ||
+		normalizedHost.endsWith(".localhost") ||
+		normalizedHost === "localhost.localdomain" ||
+		normalizedHost.endsWith(".localhost.localdomain")
+	) {
 		return true;
 	}
 
-	const ipv4 = parseIpv4(bare);
+	const ipv4 = parseIpv4(normalizedHost);
 	if (ipv4) {
 		return isPrivateIpv4(ipv4);
 	}
