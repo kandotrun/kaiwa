@@ -72,6 +72,35 @@ describe("ProxyServer", () => {
 			const res = await proxy.handleRequest(req);
 			expect(res.statusCode).toBe(403);
 		});
+
+		it("blocks hostnames that resolve via DNS to private or loopback addresses", async () => {
+			const rebindingProxy = new ProxyServer((_hostname, _options, cb) => {
+				cb(null, [
+					{ address: "93.184.216.34", family: 4 },
+					{ address: "127.0.0.1", family: 4 },
+				]);
+			});
+			const res = await rebindingProxy.handleRequest({
+				requestId: "550e8400-e29b-41d4-a716-446655440009",
+				method: "GET",
+				url: "http://rebind.example.com/secret",
+				headers: {},
+			});
+			expect(res.statusCode).toBe(403);
+			expect(res.body).toContain("Blocked");
+
+			const cgnatProxy = new ProxyServer((_hostname, _options, cb) => {
+				cb(null, [{ address: "100.65.0.1", family: 4 }]);
+			});
+			const cgnatRes = await cgnatProxy.handleRequest({
+				requestId: "550e8400-e29b-41d4-a716-446655440010",
+				method: "GET",
+				url: "http://tailnet.example.com/",
+				headers: {},
+			});
+			expect(cgnatRes.statusCode).toBe(403);
+			expect(cgnatRes.body).toContain("Blocked");
+		});
 	});
 
 	describe("URL validation", () => {

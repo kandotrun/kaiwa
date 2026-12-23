@@ -30,10 +30,29 @@ describe("isPrivateIp", () => {
 
 	it("blocks localhost", () => {
 		expect(isPrivateIp("localhost")).toBe(true);
+		expect(isPrivateIp("localhost.")).toBe(true);
+		expect(isPrivateIp("localhost.localdomain")).toBe(true);
+		expect(isPrivateIp("sub.localhost.localdomain.")).toBe(true);
 	});
 
-	it("blocks 0.0.0.0", () => {
+	it("blocks trailing-dot private IPv4 literals", () => {
+		expect(isPrivateIp("127.0.0.1.")).toBe(true);
+		expect(isPrivateIp("10.0.0.1.")).toBe(true);
+		expect(isPrivateIp("100.65.0.1.")).toBe(true);
+		expect(isPrivateIp("8.8.8.8.")).toBe(false);
+	});
+
+	it("blocks 0.0.0.0/8", () => {
 		expect(isPrivateIp("0.0.0.0")).toBe(true);
+		expect(isPrivateIp("0.1.2.3")).toBe(true);
+	});
+
+	it("blocks full RFC 6598 CGNAT range 100.64.0.0/10 without blocking adjacent public IPs", () => {
+		expect(isPrivateIp("100.64.0.1")).toBe(true);
+		expect(isPrivateIp("100.65.0.1")).toBe(true);
+		expect(isPrivateIp("100.127.255.254")).toBe(true);
+		expect(isPrivateIp("100.63.255.255")).toBe(false);
+		expect(isPrivateIp("100.128.0.1")).toBe(false);
 	});
 
 	it("blocks link-local 169.254.x.x", () => {
@@ -43,6 +62,16 @@ describe("isPrivateIp", () => {
 	it("blocks IPv6 loopback", () => {
 		expect(isPrivateIp("::1")).toBe(true);
 		expect(isPrivateIp("[::1]")).toBe(true);
+	});
+
+	it("blocks expanded IPv4-mapped, IPv4-translated, and IPv4-compatible IPv6 private addresses", () => {
+		expect(isPrivateIp("0:0:0:0:0:ffff:127.0.0.1")).toBe(true);
+		expect(isPrivateIp("0000:0000:0000:0000:0000:ffff:7f00:0001")).toBe(true);
+		expect(isPrivateIp("[::ffff:100.65.0.1]")).toBe(true);
+		expect(isPrivateIp("::ffff:0:10.0.0.1")).toBe(true);
+		expect(isPrivateIp("::127.0.0.1")).toBe(true);
+		expect(isPrivateIp("0:0:0:0:0:ffff:8.8.8.8")).toBe(false);
+		expect(isPrivateIp("::8.8.8.8")).toBe(false);
 	});
 
 	it("blocks IPv6 link-local", () => {
@@ -58,11 +87,20 @@ describe("isPrivateIp", () => {
 		expect(isPrivateIp("203.0.113.1")).toBe(false);
 		expect(isPrivateIp("8.8.8.8")).toBe(false);
 		expect(isPrivateIp("1.1.1.1")).toBe(false);
+		expect(isPrivateIp("172.15.255.255")).toBe(false);
+		expect(isPrivateIp("172.32.0.1")).toBe(false);
 	});
 
-	it("allows public hostnames", () => {
+	it("allows public hostnames including domains sharing private-IP prefixes", () => {
 		expect(isPrivateIp("example.com")).toBe(false);
 		expect(isPrivateIp("api.example.jp")).toBe(false);
+		expect(isPrivateIp("fdic.gov")).toBe(false);
+		expect(isPrivateIp("fd.example.com")).toBe(false);
+		expect(isPrivateIp("localhost.example.com")).toBe(false);
+		expect(isPrivateIp("10.example.com")).toBe(false);
+		expect(isPrivateIp("172.16.example.com")).toBe(false);
+		expect(isPrivateIp("192.168.example.com")).toBe(false);
+		expect(isPrivateIp("0.example.com")).toBe(false);
 	});
 });
 
@@ -74,6 +112,15 @@ describe("validateProxyUrl", () => {
 	it("accepts valid HTTP URLs", () => {
 		expect(validateProxyUrl("https://example.com")).toBe(null);
 		expect(validateProxyUrl("http://api.example.com/path")).toBe(null);
+		expect(validateProxyUrl("https://fdic.gov/")).toBe(null);
+		expect(validateProxyUrl("https://localhost.example.com/")).toBe(null);
+		expect(validateProxyUrl("https://10.example.com/")).toBe(null);
+	});
+
+	it("rejects CGNAT URLs across 100.64.0.0/10", () => {
+		expect(validateProxyUrl("http://100.65.0.1/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://100.127.255.254/")).toContain("Blocked private IP");
+		expect(validateProxyUrl("http://100.128.0.1/")).toBe(null);
 	});
 
 	it("rejects non-http protocols", () => {
